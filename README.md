@@ -66,7 +66,7 @@ Trioxin/
 
 *The Python filenames above should match the actual filenames in your repository.*
 
-## ⚙️ Installation and Setup
+## Installation and Setup
 
 ### Prerequisites
 - Node.js and npm
