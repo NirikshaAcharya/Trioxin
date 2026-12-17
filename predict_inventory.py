@@ -1,5 +1,5 @@
 import json
-import math
+import random
 import time
 import urllib.request
 
@@ -12,69 +12,133 @@ HEADERS = {
     "Content-Type": "application/json",
 }
 
+STATUS_FLOW = {
+    "Pending": ["In Transit"],
+    "In Transit": ["In Transit", "Delayed", "Delivered"],
+    "Delayed": ["In Transit", "Delivered"],
+    "Delivered": ["Delivered"],
+}
 
-def fetch_table(table_name):
-    url = f"{SUPABASE_URL}/rest/v1/{table_name}?select=*"
+CHECKPOINTS = [
+    {
+        "name": "Bengaluru",
+        "latitude": 12.9716,
+        "longitude": 77.5946
+    },
+    {
+        "name": "Ramanagara",
+        "latitude": 12.7150,
+        "longitude": 77.2810
+    },
+    {
+        "name": "Mandya",
+        "latitude": 12.5220,
+        "longitude": 76.9000
+    },
+    {
+        "name": "Mysuru",
+        "latitude": 12.2958,
+        "longitude": 76.6394
+    },
+    {
+        "name": "Tumakuru",
+        "latitude": 13.3379,
+        "longitude": 77.1173
+    },
+    {
+        "name": "Hubballi",
+        "latitude": 15.3647,
+        "longitude": 75.1240
+    },
+    {
+        "name": "Mangaluru",
+        "latitude": 12.9141,
+        "longitude": 74.8560
+    }
+]
+
+
+def get_shipments():
+    url = f"{SUPABASE_URL}/rest/v1/shipments?select=*"
+    print("Calling URL:", url)
     req = urllib.request.Request(url, headers=HEADERS)
-    with urllib.request.urlopen(req) as resp:
-        return json.loads(resp.read().decode())
+    try:
+        with urllib.request.urlopen(req) as resp:
+            return json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        print("SUPABASE ERROR:", e.read().decode())
+        raise
 
-
-def update_row(table_name, row_id, data):
-    url = f"{SUPABASE_URL}/rest/v1/{table_name}?id=eq.{row_id}"
+def update_shipment(shipment_id, data):
     body = json.dumps(data).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers=HEADERS, method="PATCH")
-    with urllib.request.urlopen(req):
-        pass
 
+    req = urllib.request.Request(
+        f"{SUPABASE_URL}/rest/v1/shipments?id=eq.{shipment_id}",
+        data=body,
+        headers=HEADERS,
+        method="PATCH",
+    )
 
-def analyze_inventory():
-    items = fetch_table("inventory")
-    shipments = fetch_table("shipments")
+    try:
+        with urllib.request.urlopen(req) as response:
+            print("UPDATE SUCCESS:", response.status)
+            print("UPDATED DATA:", data)
 
-    # Count delayed shipments from CP1 to factor into risk
-    delayed_count = sum(1 for s in shipments if s.get("status") == "Delayed")
-    delay_penalty_days = delayed_count * 2  # Assume each delayed shipment adds 2 days risk
-
-    print(f"Checking {len(items)} items (Delayed shipments from CP1: {delayed_count})...")
-
-    for item in items:
-        stock = item.get("current_stock", 0)
-        usage = item.get("daily_usage", 1) or 1  # avoid divide-by-zero
-        lead_time = item.get("lead_time_days", 2)
-
-        days_left = round(stock / usage, 1)
-        effective_lead_time = lead_time + delay_penalty_days
-
-        if days_left <= effective_lead_time:
-            risk = "Critical"
-            # Recommend enough stock for 14 days minus what's left
-            reorder_qty = max(0, math.ceil((14 * usage) - stock))
-            recommendation = f"URGENT: Reorder {reorder_qty} units immediately!"
-        elif days_left <= effective_lead_time + 3:
-            risk = "Warning"
-            reorder_qty = max(0, math.ceil((10 * usage) - stock))
-            recommendation = f"Plan to reorder {reorder_qty} units soon."
-        else:
-            risk = "Safe"
-            reorder_qty = 0
-            recommendation = "Stock is healthy. No reorder needed."
-
-        update_row(
-            "inventory",
-            item["id"],
-            {
-                "days_until_stockout": days_left,
-                "risk_level": risk,
-                "reorder_recommendation": recommendation,
-                "recommended_qty": reorder_qty,
-            },
-        )
-        print(f"  {item['item_name']}: {days_left} days left → [{risk}] {recommendation}")
-
-
-print("Starting Inventory Predictor... (Press Ctrl+C to stop)")
+    except urllib.error.HTTPError as e:
+        print("SUPABASE UPDATE ERROR:", e.read().decode())
+        raise
 while True:
-    analyze_inventory()
-    print("-" * 50)
-    time.sleep(10)
+    shipments = get_shipments()
+
+    if not shipments:
+        print("No shipments found!")
+        time.sleep(5)
+        continue
+
+    active = [s for s in shipments if s.get("status") != "Delivered"]
+
+    if not active:
+        print("All shipments delivered! Resetting...")
+        for s in shipments:
+            update_shipment(s["id"], {
+                "status": "Pending",
+                "current_location": "Scranton Hub"
+            })
+        time.sleep(5)
+        continue
+
+    shipment = random.choice(active)
+    current_status = shipment.get("status", "Pending")
+    new_status = random.choice(STATUS_FLOW.get(current_status, ["In Transit"]))
+
+    checkpoint = random.choice(CHECKPOINTS)
+
+    new_location = (
+        shipment["destination"]
+        if new_status == "Delivered"
+        else checkpoint["name"]
+    )
+
+    if new_status == "Delivered":
+        latitude = 12.2958
+        longitude = 76.6394
+    else:
+        latitude = checkpoint["latitude"]
+        longitude = checkpoint["longitude"]
+
+    update_shipment(
+        shipment["id"],
+        {
+            "status": new_status,
+            "current_location": new_location,
+            "latitude": latitude,
+            "longitude": longitude
+        }
+    )
+
+    print(
+        f"Updated {shipment['tracking_code']}: "
+        f"{current_status} → {new_status} ({new_location})"
+    )
+
+    time.sleep(5)
